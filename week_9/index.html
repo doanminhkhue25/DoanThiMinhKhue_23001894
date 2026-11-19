@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Thực hành 9 - Quản lý sản phẩm</title>
+  <script src="vendor/vue.global.prod.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 28px 16px; font: 16px/1.5 system-ui, sans-serif; background: #f3f6fa; color: #172b4d; }
+    main { max-width: 960px; margin: auto; }
+    section { background: white; padding: 24px; border-radius: 12px; margin: 20px 0; border: 1px solid #dce3ec; }
+    h1, h2 { margin-top: 0; }
+    h2 { font-size: 21px; }
+    .fields { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 16px; }
+    label { display: block; }
+    input { display: block; width: 100%; padding: 10px; border: 1px solid #aab7c9; border-radius: 6px; margin: 6px 0 16px; font: inherit; }
+    button { padding: 9px 15px; margin: 3px; border: 1px solid #b9c6d7; background: white; border-radius: 6px; cursor: pointer; font: inherit; }
+    button.primary { background: #245bd6; color: white; border-color: #245bd6; }
+    button.danger { color: #b42318; }
+    button:disabled { cursor: not-allowed; opacity: .55; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+    th, td { text-align: left; padding: 12px; border-bottom: 1px solid #e3e8ef; }
+    th { background: #f4f7fb; }
+    .error { color: #a71919; background: #fff0f0; padding: 12px; }
+    .success { color: #17603d; background: #eaf8ef; padding: 12px; }
+    .image-field { margin-bottom: 14px; }
+    .image-field input { max-width: 430px; margin-bottom: 6px; }
+    .hint, .empty-image { color: #526278; font-size: .875rem; }
+    .preview, .thumbnail { display: block; object-fit: contain; background: #f4f7fb; border: 1px solid #dce3ec; border-radius: 6px; }
+    .preview { width: 140px; height: 105px; margin: 10px 0 4px; }
+    .thumbnail { width: 58px; height: 46px; }
+    .pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+    .pagination p { margin: 0; }
+    fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+    [v-cloak] { display: none; }
+    @media (max-width: 640px) { .fields { grid-template-columns: 1fr; gap: 0; } section { padding: 16px; } }
+  </style>
+</head>
+<body>
+<main id="app" v-cloak>
+  <h1>Quản lý sản phẩm</h1>
+  <p>Thực hành 9 · Tải ảnh và phân trang</p>
+  <p v-if="error" class="error" role="alert">{{ error }}</p>
+  <p v-if="message" class="success" role="status">{{ message }}</p>
+
+  <section>
+    <h2>{{ editingId === null ? 'Thêm sản phẩm' : 'Sửa sản phẩm #' + editingId }}</h2>
+    <form @submit.prevent="pendingUpload ? retryUpload() : saveProduct()">
+      <fieldset :disabled="busy">
+        <fieldset :disabled="pendingUpload !== null">
+          <div class="fields">
+            <label>Tên sản phẩm
+              <input v-model.trim="form.name" required maxlength="100" placeholder="Ví dụ: Bút chì">
+            </label>
+            <label>Đơn giá (đồng)
+              <input v-model.number="form.price" type="number" min="1" max="2147483647" step="1" required>
+            </label>
+            <label>Số lượng tồn
+              <input v-model.number="form.stock" type="number" min="0" max="2147483647" step="1" required>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="image-field">
+          <label for="product-image">Ảnh sản phẩm</label>
+          <input id="product-image" ref="imageInput" type="file"
+                 accept=".jpg,.jpeg,.png" aria-describedby="image-hint" @change="selectImage">
+          <span id="image-hint" class="hint">JPG, JPEG hoặc PNG, tối đa 2 MB. Có thể để trống.</span>
+          <p v-if="fileError" class="error" role="alert">{{ fileError }}</p>
+          <img v-if="previewUrl || currentImage" class="preview" :src="previewUrl || currentImage"
+               :alt="previewUrl ? 'Xem trước ảnh đã chọn' : 'Ảnh hiện tại'">
+          <button v-if="selectedImage || fileError" type="button" @click="clearImage()">Bỏ ảnh đã chọn</button>
+        </div>
+
+        <template v-if="pendingUpload">
+          <p>Thông tin sản phẩm #{{ pendingUpload.id }} đã lưu.</p>
+          <button type="submit" class="primary" :disabled="!selectedImage || !!fileError">Thử lại tải ảnh</button>
+          <button type="button" @click="skipUpload">Kết thúc</button>
+        </template>
+        <template v-else>
+          <button type="submit" class="primary" :disabled="!!fileError">{{ busy ? 'Đang xử lý…' : 'Lưu' }}</button>
+          <button v-if="editingId !== null" type="button" @click="resetForm">Hủy sửa</button>
+        </template>
+      </fieldset>
+    </form>
+  </section>
+
+  <section>
+    <h2>Danh sách sản phẩm</h2>
+    <button type="button" :disabled="busy" @click="reloadProducts()">Tải lại danh sách</button>
+    <p v-if="loading">Đang tải dữ liệu…</p>
+    <p v-if="listError" class="error" role="alert">{{ listError }}</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Ảnh</th><th>Tên sản phẩm</th><th>Đơn giá</th><th>Số lượng tồn</th><th>Thao tác</th></tr></thead>
+        <tbody>
+          <tr v-for="product in products" :key="product.id">
+            <td>
+              <img v-if="product.image" class="thumbnail" :src="product.image" :alt="'Ảnh ' + product.name">
+              <span v-else class="empty-image">Chưa có ảnh</span>
+            </td>
+            <td>{{ product.name }}</td>
+            <td>{{ formatPrice(product.price) }}</td>
+            <td>{{ product.stock }}</td>
+            <td>
+              <button :disabled="busy || pendingUpload !== null" @click="editProduct(product)">Sửa</button>
+              <button class="danger" :disabled="busy || pendingUpload !== null" @click="deleteProduct(product)">Xóa</button>
+            </td>
+          </tr>
+          <tr v-if="!loading && !listError && products.length === 0"><td colspan="5">Chưa có sản phẩm</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <nav class="pagination" aria-label="Phân trang sản phẩm">
+      <p aria-live="polite">Trang {{ pagination.page }} / {{ pagination.total_pages }} — Tổng {{ pagination.total }} sản phẩm</p>
+      <div>
+        <button type="button" :disabled="busy || pagination.page <= 1"
+                @click="reloadProducts(pagination.page - 1)">Trước</button>
+        <button type="button" :disabled="busy || pagination.page >= pagination.total_pages"
+                @click="reloadProducts(pagination.page + 1)">Sau</button>
+      </div>
+    </nav>
+  </section>
+</main>
+<script>
+const API = 'api/products.php';
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const IMAGE_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
+Vue.createApp({
+  data() {
+    return {
+      products: [],
+      pagination: { page: 1, limit: 5, total: 0, total_pages: 1 },
+      form: { name: '', price: '', stock: 0 },
+      editingId: null, currentImage: null, selectedImage: null, previewUrl: '',
+      pendingUpload: null, fileError: '', listError: '',
+      busy: false, loading: false, error: '', message: ''
+    };
+  },
+  mounted() { this.reloadProducts(); },
+  methods: {
+    async request(url, options = {}) {
+      const response = await fetch(url, options);
+      let result;
+      try { result = await response.json(); }
+      catch { throw new Error('Máy chủ không trả JSON. Hãy kiểm tra đường dẫn và cấu hình PHP.'); }
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || 'Yêu cầu thất bại.');
+      }
+      return result;
+    },
+    async loadProducts(page) {
+      this.loading = true;
+      this.listError = '';
+      try {
+        const result = await this.request(API + '?page=' + page + '&limit=5');
+        this.products = result.data;
+        this.pagination = result.pagination;
+      } finally { this.loading = false; }
+    },
+    async reloadProducts(page = this.pagination.page) {
+      this.busy = true;
+      try { await this.loadProducts(page); }
+      catch (e) { this.listError = e.message; }
+      finally { this.busy = false; }
+    },
+    clearImage(resetInput = true) {
+      if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
+      this.previewUrl = '';
+      this.selectedImage = null;
+      this.fileError = '';
+      if (resetInput) this.$refs.imageInput.value = '';
+    },
+    selectImage(event) {
+      const file = event.target.files[0];
+      this.clearImage(false);
+      if (!file) return;
+
+      const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase();
+      const expectedMime = Object.hasOwn(IMAGE_MIME, extension) ? IMAGE_MIME[extension] : null;
+      if (!expectedMime || (file.type && file.type !== expectedMime)) {
+        this.fileError = 'Chỉ chấp nhận ảnh JPG, JPEG hoặc PNG.';
+      } else if (file.size > MAX_IMAGE_BYTES) {
+        this.fileError = 'Ảnh phải có dung lượng tối đa 2 MB.';
+      } else if (file.size === 0) {
+        this.fileError = 'Tệp ảnh đang trống.';
+      } else {
+        this.selectedImage = file;
+        this.previewUrl = URL.createObjectURL(file);
+      }
+    },
+    resetForm() {
+      this.clearImage();
+      this.editingId = null;
+      this.currentImage = null;
+      this.pendingUpload = null;
+      this.form = { name: '', price: '', stock: 0 };
+    },
+    editProduct(product) {
+      this.error = ''; this.message = '';
+      this.clearImage();
+      this.editingId = product.id;
+      this.currentImage = product.image;
+      // Sao chép để việc gõ trên form chưa làm thay đổi dòng trong bảng.
+      this.form = { name: product.name, price: product.price, stock: product.stock };
+    },
+    async refreshAfterChange(page) {
+      try { await this.loadProducts(page); }
+      catch (e) { this.listError = 'Chưa tải lại được danh sách: ' + e.message; }
+    },
+    async uploadSelectedImage() {
+      const body = new FormData();
+      body.append('id', String(this.pendingUpload.id));
+      body.append('image', this.selectedImage);
+      try {
+        const result = await this.request('api/upload.php', { method: 'POST', body });
+        this.message = this.pendingUpload.message + ' ' + result.message;
+        this.resetForm();
+      } catch (e) {
+        this.error = 'Thông tin sản phẩm đã lưu. Tải ảnh thất bại: ' + e.message;
+      }
+    },
+    async retryUpload() {
+      if (this.busy || !this.pendingUpload || !this.selectedImage || this.fileError) return;
+      const page = this.pendingUpload.page;
+      this.error = '';
+      this.busy = true;
+      try {
+        await this.uploadSelectedImage();
+        if (!this.pendingUpload) await this.refreshAfterChange(page);
+      } finally { this.busy = false; }
+    },
+    skipUpload() {
+      this.message = this.pendingUpload.message;
+      this.error = '';
+      this.resetForm();
+    },
+    async saveProduct() {
+      if (this.busy || this.pendingUpload || this.fileError) return;
+      this.error = ''; this.message = '';
+      const name = this.form.name.trim();
+      if (Array.from(name).length < 1 || Array.from(name).length > 100) {
+        this.error = 'Tên sản phẩm phải có từ 1 đến 100 ký tự.'; return;
+      }
+      if (!Number.isInteger(this.form.price) || this.form.price <= 0 || this.form.price > 2147483647) {
+        this.error = 'Đơn giá phải là số nguyên từ 1 đến 2147483647.'; return;
+      }
+      if (!Number.isInteger(this.form.stock) || this.form.stock < 0 || this.form.stock > 2147483647) {
+        this.error = 'Tồn kho phải là số nguyên từ 0 đến 2147483647.'; return;
+      }
+      this.busy = true;
+      try {
+        const editing = this.editingId !== null;
+        const url = editing ? `${API}?id=${this.editingId}` : API;
+        const result = await this.request(url, {
+          method: editing ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, price: this.form.price, stock: this.form.stock })
+        });
+        const page = editing ? this.pagination.page : 1;
+        if (this.selectedImage) {
+          this.pendingUpload = { id: editing ? this.editingId : result.id, page, message: result.message };
+          await this.uploadSelectedImage();
+        } else {
+          this.message = result.message;
+          this.resetForm();
+        }
+        await this.refreshAfterChange(page);
+      } catch (e) { this.error = e.message; }
+      finally { this.busy = false; }
+    },
+    async deleteProduct(product) {
+      if (!window.confirm(`Bạn có chắc muốn xóa "${product.name}"?`)) return;
+      this.error = ''; this.message = ''; this.busy = true;
+      try {
+        const result = await this.request(`${API}?id=${product.id}`, { method: 'DELETE' });
+        if (this.editingId === product.id) this.resetForm();
+        this.message = result.message;
+        await this.refreshAfterChange(this.pagination.page);
+      } catch (e) { this.error = e.message; }
+      finally { this.busy = false; }
+    },
+    formatPrice(value) {
+      return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(value);
+    }
+  }
+}).mount('#app');
+</script>
+</body>
+</html>
